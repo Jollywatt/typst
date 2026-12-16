@@ -44,11 +44,14 @@ impl Engine<'_> {
     /// and to errors propagated out of it.
     pub fn with_trace<T>(
         &mut self,
-        point: Tracepoint,
+        point: impl Fn() -> Tracepoint,
         span: Span,
         f: impl FnOnce(&mut Self) -> SourceResult<T>,
     ) -> SourceResult<T> {
-        self.route.frames.push(Spanned::new(point, span));
+        if !self.library.features.is_enabled(crate::Feature::Logging) {
+            return f(self).trace(self.world, point, span);
+        }
+        self.route.frames.push(Spanned::new(point(), span));
         let result = f(self);
         let frame = self.route.frames.pop().unwrap();
         result.trace(self.world, || frame.v.clone(), span)

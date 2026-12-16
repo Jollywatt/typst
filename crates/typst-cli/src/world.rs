@@ -351,6 +351,7 @@ impl From<Feature> for typst::Feature {
         match feature {
             Feature::Html => typst::Feature::Html,
             Feature::Bundle => typst::Feature::Bundle,
+            Feature::Logging => typst::Feature::Logging,
             Feature::A11yExtras => typst::Feature::A11yExtras,
         }
     }

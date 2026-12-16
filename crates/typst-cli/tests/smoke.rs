@@ -214,9 +214,18 @@ fn test_network_access_hint() {
 }
 
 #[test]
+fn test_log_disabled_by_default() {
+    let output = exec()
+        .env_remove("TYPST_FEATURES")
+        .args(["eval", r#""log" in dictionary(sys)"#])
+        .must_succeed();
+    output.stdout.must_match_lines(["false"]);
+}
+
+#[test]
 fn test_log_eval() {
     let output = exec()
-        .arg("eval")
+        .args(["eval", "--features", "logging"])
         .arg(r#"{ assert.eq(sys.log("hello", (1, 2), final: false), none); 42 }"#)
         .must_succeed();
     output.stdout.must_match_lines(["42"]);
@@ -227,7 +236,14 @@ fn test_log_eval() {
 #[test]
 fn test_log_color() {
     let output = exec()
-        .args(["--color", "always", "eval", r#"sys.log("note")"#])
+        .args([
+            "--color",
+            "always",
+            "eval",
+            "--features",
+            "logging",
+            r#"sys.log("note")"#,
+        ])
         .must_succeed();
     output.stderr.must_contain("\x1b[38;5;117mlog").must_contain(": note");
 }
@@ -235,7 +251,7 @@ fn test_log_color() {
 #[test]
 fn test_log_nested_eval() {
     let output = exec()
-        .arg("eval")
+        .args(["eval", "--features", "logging"])
         .arg(r#"{ let outer() = eval("sys.log(123, trace: true)"); outer() }"#)
         .must_succeed();
     output
@@ -260,7 +276,7 @@ fn test_log_iterations() {
 "#,
     );
     let output = exec()
-        .args(["compile", "--diagnostic-format", "short"])
+        .args(["compile", "--features", "logging", "--diagnostic-format", "short"])
         .arg(main)
         .must_succeed();
     let messages: Vec<_> = output
@@ -289,7 +305,7 @@ fn test_log_nonconvergence() {
 "#,
     );
     let output = exec()
-        .args(["compile", "--diagnostic-format", "short"])
+        .args(["compile", "--features", "logging", "--diagnostic-format", "short"])
         .arg(main)
         .must_succeed();
     output
@@ -310,7 +326,10 @@ fn test_log_show_failure() {
 *hello*
 "#,
     );
-    let output = exec().arg("compile").arg(main).must_fail();
+    let output = exec()
+        .args(["compile", "--features", "logging"])
+        .arg(main)
+        .must_fail();
     output
         .stderr
         .must_contain("log: show")
@@ -336,7 +355,10 @@ fn test_log_trace() {
 #f()
 #panic("after")"#,
     );
-    let output = exec().arg("compile").arg(main).must_fail();
+    let output = exec()
+        .args(["compile", "--features", "logging"])
+        .arg(main)
+        .must_fail();
     output
         .stderr
         .must_contain("log: inside")
@@ -358,7 +380,11 @@ fn test_log_repeated() {
 #for i in range(12) { f() }
 "#,
     );
-    let output = exec().arg("compile").arg(main).arg("-").must_succeed();
+    let output = exec()
+        .args(["compile", "--features", "logging"])
+        .arg(main)
+        .arg("-")
+        .must_succeed();
     output.stdout.must_start_with("%PDF");
     assert_eq!(output.stderr.lines().filter(|line| *line == "log: again").count(), 12);
     assert!(!output.stderr.contains("while calling"));

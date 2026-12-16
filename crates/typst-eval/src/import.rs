@@ -32,7 +32,7 @@ impl Eval for ast::ModuleImport<'_> {
             Value::Module(_) => {}
             Value::Str(path) => {
                 source = Value::Module(vm.engine.with_trace(
-                    Tracepoint::Import(path.clone().into()),
+                    || Tracepoint::Import(path.clone().into()),
                     self.span(),
                     |engine| import(engine, path, source_span),
                 )?);
@@ -41,7 +41,7 @@ impl Eval for ast::ModuleImport<'_> {
             v if RootedPath::castable(v) => {
                 let id = v.clone().cast::<RootedPath>().at(source_span)?.intern();
                 source = Value::Module(vm.engine.with_trace(
-                    Tracepoint::Import(id.get().vpath().get_with_slash().into()),
+                    || Tracepoint::Import(id.get().vpath().get_with_slash().into()),
                     self.span(),
                     |engine| import_file(engine, id, source_span),
                 )?);
@@ -188,7 +188,7 @@ impl Eval for ast::ModuleInclude<'_> {
         let source = self.source().eval(vm)?;
         let module = match source {
             Value::Str(path) => vm.engine.with_trace(
-                Tracepoint::Include(path.clone().into()),
+                || Tracepoint::Include(path.clone().into()),
                 self.span(),
                 |engine| import(engine, &path, source_span),
             )?,
@@ -196,7 +196,7 @@ impl Eval for ast::ModuleInclude<'_> {
             v if RootedPath::castable(&v) => {
                 let id = v.cast::<RootedPath>().at(source_span)?.intern();
                 vm.engine.with_trace(
-                    Tracepoint::Include(id.get().vpath().get_with_slash().into()),
+                    || Tracepoint::Include(id.get().vpath().get_with_slash().into()),
                     self.span(),
                     |engine| import_file(engine, id, source_span),
                 )?

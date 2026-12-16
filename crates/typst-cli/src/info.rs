@@ -110,16 +110,18 @@ impl Settings {
 struct Features {
     html: bool,
     bundle: bool,
+    logging: bool,
     a11y_extras: bool,
 }
 
 impl Features {
     /// Return the runtime features with human readable information.
     fn features(&self) -> impl Iterator<Item = KeyValDesc<'_>> {
-        let Self { html, bundle, a11y_extras } = self;
+        let Self { html, bundle, logging, a11y_extras } = self;
         [
             ("html", html, "Experimental HTML export"),
             ("bundle", bundle, "Experimental bundle export"),
+            ("logging", logging, "Experimental debug logging"),
             ("a11y-extras", a11y_extras, "Experimental accessibility additions"),
         ]
         .into_iter()
@@ -427,13 +429,14 @@ fn parse_bool(cmd: &Command, val: &str, key: &'static str) -> Option<bool> {
 /// Turns a comma separated list of feature names into a well typed struct of
 /// feature flags.
 fn parse_features(feature_list: &str) -> StrResult<Features> {
-    let mut features = Features { html: false, bundle: false, a11y_extras: false };
+    let mut features = Features::default();
 
     for feature in feature_list.split(',').filter(|s| !s.is_empty()) {
         match Feature::from_str(feature, true) {
             Ok(feature) => match feature {
                 Feature::Html => features.html = true,
                 Feature::Bundle => features.bundle = true,
+                Feature::Logging => features.logging = true,
                 Feature::A11yExtras => features.a11y_extras = true,
             },
             Err(_) => {

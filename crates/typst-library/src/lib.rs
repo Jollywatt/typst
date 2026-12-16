@@ -273,13 +273,14 @@ impl FromIterator<Feature> for Features {
 pub enum Feature {
     Html,
     Bundle,
+    Logging,
     A11yExtras,
 }
 
 impl Feature {
     /// Iterates over all available features.
     pub fn all() -> impl Iterator<Item = Self> {
-        [Self::Html, Self::Bundle, Self::A11yExtras].into_iter()
+        [Self::Html, Self::Bundle, Self::Logging, Self::A11yExtras].into_iter()
     }
 }
 
@@ -334,7 +335,7 @@ fn global(
 ) -> Module {
     let mut global = Scope::deduplicating();
 
-    self::foundations::define(&mut global, inputs);
+    self::foundations::define(&mut global, inputs, features);
     self::model::define(&mut global, features);
     self::text::define(&mut global);
     self::layout::define(&mut global);

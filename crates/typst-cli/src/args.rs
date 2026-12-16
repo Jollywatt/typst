@@ -648,6 +648,7 @@ display_possible_values!(DiagnosticFormat);
 pub enum Feature {
     Html,
     Bundle,
+    Logging,
     A11yExtras,
 }
 

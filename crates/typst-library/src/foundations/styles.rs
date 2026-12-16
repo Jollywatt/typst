@@ -498,7 +498,7 @@ impl Recipe {
                 let call =
                     |engine: &mut Engine| func.call(engine, context, [content.clone()]);
                 if self.selector.is_some() {
-                    let point = Tracepoint::Show(content.func().name().into());
+                    let point = || Tracepoint::Show(content.func().name().into());
                     engine.with_trace(point, content.span(), call)?
                 } else {
                     call(engine)?
