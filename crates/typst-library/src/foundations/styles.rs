@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use typst_syntax::Span;
 use typst_utils::LazyHash;
 
-use crate::diag::{SourceResult, Trace, Tracepoint};
+use crate::diag::{SourceResult, Tracepoint};
 use crate::engine::Engine;
 use crate::foundations::{
     Content, Context, Element, Field, Func, NativeElement, OneOrMultiple, Packed,
@@ -495,12 +495,15 @@ impl Recipe {
         let mut content = match &self.transform {
             Transformation::Content(content) => content.clone(),
             Transformation::Func(func) => {
-                let mut result = func.call(engine, context, [content.clone()]);
+                let call =
+                    |engine: &mut Engine| func.call(engine, context, [content.clone()]);
                 if self.selector.is_some() {
-                    let point = || Tracepoint::Show(content.func().name().into());
-                    result = result.trace(engine.world, point, content.span());
+                    let point = Tracepoint::Show(content.func().name().into());
+                    engine.with_trace(point, content.span(), call)?
+                } else {
+                    call(engine)?
                 }
-                result?.display()
+                .display()
             }
             Transformation::Style(styles) => content.styled_with_map(styles.clone()),
         };

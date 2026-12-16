@@ -2,7 +2,7 @@ use comemo::TrackedMut;
 use ecow::{EcoString, eco_format, eco_vec};
 use typst_library::World;
 use typst_library::diag::{
-    At, FileError, SourceResult, Trace, Tracepoint, bail, error, warning,
+    At, FileError, SourceResult, Tracepoint, bail, error, warning,
 };
 use typst_library::engine::Engine;
 use typst_library::foundations::{Binding, Content, Module, PathOrStr, Reflect, Value};
@@ -31,21 +31,20 @@ impl Eval for ast::ModuleImport<'_> {
             Value::Type(_) => {}
             Value::Module(_) => {}
             Value::Str(path) => {
-                source = Value::Module(import(&mut vm.engine, path, source_span).trace(
-                    vm.engine.world,
-                    || Tracepoint::Import(path.clone().into()),
+                source = Value::Module(vm.engine.with_trace(
+                    Tracepoint::Import(path.clone().into()),
                     self.span(),
+                    |engine| import(engine, path, source_span),
                 )?);
                 replaced_source = true;
             }
             v if RootedPath::castable(v) => {
                 let id = v.clone().cast::<RootedPath>().at(source_span)?.intern();
-                source =
-                    Value::Module(import_file(&mut vm.engine, id, source_span).trace(
-                        vm.engine.world,
-                        || Tracepoint::Import(id.get().vpath().get_with_slash().into()),
-                        self.span(),
-                    )?);
+                source = Value::Module(vm.engine.with_trace(
+                    Tracepoint::Import(id.get().vpath().get_with_slash().into()),
+                    self.span(),
+                    |engine| import_file(engine, id, source_span),
+                )?);
                 replaced_source = true;
             }
             v => {
@@ -188,18 +187,18 @@ impl Eval for ast::ModuleInclude<'_> {
         let source_span = self.source().span();
         let source = self.source().eval(vm)?;
         let module = match source {
-            Value::Str(path) => import(&mut vm.engine, &path, source_span).trace(
-                vm.engine.world,
-                || Tracepoint::Include(path.clone().into()),
+            Value::Str(path) => vm.engine.with_trace(
+                Tracepoint::Include(path.clone().into()),
                 self.span(),
+                |engine| import(engine, &path, source_span),
             )?,
             Value::Module(module) => module,
             v if RootedPath::castable(&v) => {
                 let id = v.cast::<RootedPath>().at(source_span)?.intern();
-                import_file(&mut vm.engine, id, source_span).trace(
-                    vm.engine.world,
-                    || Tracepoint::Include(id.get().vpath().get_with_slash().into()),
+                vm.engine.with_trace(
+                    Tracepoint::Include(id.get().vpath().get_with_slash().into()),
                     self.span(),
+                    |engine| import_file(engine, id, source_span),
                 )?
             }
             v => bail!(source_span, "expected path or module, found {}", v.ty()),

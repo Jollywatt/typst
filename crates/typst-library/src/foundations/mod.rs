@@ -78,12 +78,12 @@ pub use {
     smallvec::SmallVec,
 };
 
-use comemo::{Track, TrackedMut};
+use comemo::Track;
 use ecow::EcoString;
 use typst_syntax::{RootedPath, Spanned, SyntaxMode};
 
 use crate::diag::{SourceResult, StrResult, bail};
-use crate::engine::Engine;
+use crate::engine::{Engine, Sink};
 use crate::introspection::EmptyIntrospector;
 use crate::routines::SpanMode;
 
@@ -141,17 +141,22 @@ pub fn panic(
     let mut msg = EcoString::from("panicked");
     if !values.is_empty() {
         msg.push_str(" with: ");
-        for (i, value) in values.iter().enumerate() {
-            if i > 0 {
-                msg.push_str(", ");
-            }
-            match value {
-                Value::Str(s) => msg.push_str(s),
-                _ => msg.push_str(&value.repr()),
-            }
-        }
+        format_values(&mut msg, &values);
     }
     Err(msg)
+}
+
+/// Format the arguments of `panic` and `sys.log` consistently.
+fn format_values(msg: &mut EcoString, values: &[Value]) {
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            msg.push_str(", ");
+        }
+        match value {
+            Value::Str(s) => msg.push_str(s),
+            _ => msg.push_str(&value.repr()),
+        }
+    }
 }
 
 /// Ensures that a condition is fulfilled.
@@ -302,10 +307,11 @@ pub fn eval(
         scope.bind(key.into(), Binding::new(value, span));
     }
 
-    (engine.library.routines.eval_string)(
+    let mut sink = Sink::new();
+    let result = (engine.library.routines.eval_string)(
         engine.world,
         engine.library,
-        TrackedMut::reborrow_mut(&mut engine.sink),
+        sink.track_mut(),
         // We create a new, detached introspector for string evaluation. Passing
         // the real introspector should not have any consequences with
         // `Context::none`, but also no benefits. We might want to pass through
@@ -318,5 +324,7 @@ pub fn eval(
         SpanMode::Uniform(span),
         mode,
         scope,
-    )
+    );
+    engine.finish_eval(sink);
+    result
 }

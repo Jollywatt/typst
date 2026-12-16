@@ -46,7 +46,7 @@ use comemo::{Track, Tracked};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use rustc_hash::FxHashSet;
 use typst_library::diag::{
-    FileError, SourceDiagnostic, SourceResult, Warned, bail, warning,
+    FileError, Log, SourceDiagnostic, SourceResult, Warned, bail, warning,
 };
 use typst_library::engine::{Engine, Route, Sink, Traced};
 use typst_library::foundations::{
@@ -75,9 +75,19 @@ pub fn compile<T>(world: &dyn World) -> Warned<SourceResult<T>>
 where
     T: Output,
 {
+    compile_with_logs(world, &mut EcoVec::new())
+}
+
+/// Compile like [`compile`], appending messages from `sys.log` in evaluation
+/// order, including messages emitted before a compilation error.
+pub fn compile_with_logs<T: Output>(
+    world: &dyn World,
+    logs: &mut EcoVec<Log>,
+) -> Warned<SourceResult<T>> {
     let mut sink = Sink::new();
-    let output = compile_impl::<T>(world.track(), Traced::default().track(), &mut sink)
-        .map_err(deduplicate);
+    let output =
+        compile_impl::<T>(world.track(), Traced::default().track(), &mut sink, logs)
+            .map_err(deduplicate);
     Warned { output, warnings: sink.warnings() }
 }
 
@@ -90,7 +100,7 @@ where
 {
     let mut sink = Sink::new();
     let traced = Traced::new(span);
-    compile_impl::<T>(world.track(), traced.track(), &mut sink).ok();
+    compile_impl::<T>(world.track(), traced.track(), &mut sink, &mut EcoVec::new()).ok();
     sink.values()
 }
 
@@ -100,6 +110,7 @@ fn compile_impl<T: Output>(
     world: Tracked<dyn World + '_>,
     traced: Tracked<Traced>,
     sink: &mut Sink,
+    logs: &mut EcoVec<Log>,
 ) -> SourceResult<T> {
     let library = world.library();
     match T::target() {
@@ -127,8 +138,9 @@ fn compile_impl<T: Output>(
         sink.track_mut(),
         Route::default().track(),
         &main,
-    )?
-    .content();
+    );
+    logs.extend(sink.take_logs(None, true));
+    let content = content?.content();
 
     let mut history: ArrayVec<T, { MAX_ITERS - 1 }> = ArrayVec::new();
     let mut document: T;
@@ -153,9 +165,18 @@ fn compile_impl<T: Output>(
             route: Route::default(),
         };
 
-        document = T::create(&mut engine, &content, styles)?;
+        let result = T::create(&mut engine, &content, styles);
+        let stable = result.as_ref().is_ok_and(|doc| {
+            timed!("check stabilized", constraint.validate(doc.introspector()))
+        });
+        // Keep logs from failed attempts too, without promoting their warnings
+        // or delayed errors. Iteration numbers belong to the compiler, so cached
+        // calls can replay the same message in different passes.
+        let last = stable || history.is_full() || result.is_err();
+        logs.extend(subsink.take_logs(Some(history.len() + 1), last));
+        document = result?;
 
-        if timed!("check stabilized", constraint.validate(document.introspector())) {
+        if stable {
             sink.extend_from_sink(subsink);
             break;
         }

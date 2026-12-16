@@ -294,6 +294,19 @@ impl<T> Warned<T> {
     }
 }
 
+/// A non-fatal message emitted by `sys.log`.
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+pub struct Log {
+    /// The logging call.
+    pub span: Span,
+    /// The formatted values.
+    pub message: EcoString,
+    /// Requested call frames, innermost first, or `None` for an untraced log.
+    pub trace: Option<EcoVec<Spanned<Tracepoint>>>,
+    /// The one-based layout iteration for logs requesting every iteration.
+    pub iteration: Option<usize>,
+}
+
 /// An error or warning in a source or text file. The recommended way to create
 /// one is with the `error!` or `warning!` macros.
 ///
@@ -469,11 +482,7 @@ impl<T> Trace<T> for SourceResult<T> {
             let Some(trace_range) = world.range(span) else { return errors };
             for error in errors.make_mut().iter_mut() {
                 // Skip traces that surround the error.
-                if let Some(error_range) = world.range(error.span)
-                    && error.span.id() == span.id()
-                    && trace_range.start <= error_range.start
-                    && trace_range.end >= error_range.end
-                {
+                if surrounds(world, span, &trace_range, error.span) {
                     continue;
                 }
 
@@ -482,6 +491,19 @@ impl<T> Trace<T> for SourceResult<T> {
             errors
         })
     }
+}
+
+/// Whether a trace frame encloses the original diagnostic.
+pub(crate) fn surrounds(
+    world: Tracked<dyn World + '_>,
+    span: Span,
+    trace_range: &std::ops::Range<usize>,
+    origin: DiagSpan,
+) -> bool {
+    origin.id() == span.id()
+        && world.range(origin).is_some_and(|range| {
+            trace_range.start <= range.start && trace_range.end >= range.end
+        })
 }
 
 /// A result type with a string error message. The recommended way to create an

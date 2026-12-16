@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use comemo::Track;
-use ecow::{EcoString, eco_format};
+use ecow::{EcoString, EcoVec, eco_format};
 use typst::World;
 use typst::diag::{HintedStrResult, SourceDiagnostic, StrResult, Warned, bail, warning};
 use typst::engine::Sink;
@@ -17,7 +17,7 @@ use typst_html::HtmlDocument;
 use typst_layout::PagedDocument;
 
 use crate::args::{Input, QueryCommand, Target};
-use crate::compile::print_diagnostics;
+use crate::compile::{print_diagnostics, print_logs};
 use crate::set_failed;
 use crate::world::SystemWorld;
 
@@ -30,14 +30,16 @@ pub fn query(command: &'static QueryCommand) -> HintedStrResult<()> {
     world.reset();
     world.source(world.main()).map_err(|err| err.to_string())?;
 
+    let mut logs = EcoVec::new();
     let Warned { output, mut warnings } = match command.target {
-        Target::Paged => typst::compile::<PagedDocument>(&world)
+        Target::Paged => typst::compile_with_logs::<PagedDocument>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
-        Target::Html => typst::compile::<HtmlDocument>(&world)
+        Target::Html => typst::compile_with_logs::<HtmlDocument>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
-        Target::Bundle => typst::compile::<Bundle>(&world)
+        Target::Bundle => typst::compile_with_logs::<Bundle>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
     };
+    print_logs(&world, &logs, command.process.diagnostic_format)?;
 
     // Add deprecation warning.
     warnings.push(deprecation_warning(command));
@@ -45,7 +47,14 @@ pub fn query(command: &'static QueryCommand) -> HintedStrResult<()> {
     match output {
         // Retrieve and print query results.
         Ok(output) => {
-            let data = retrieve(&world, command, output.introspector())?;
+            let mut sink = Sink::new();
+            let data = retrieve(&world, command, output.introspector(), &mut sink);
+            print_logs(
+                &world,
+                &sink.take_logs(None, true),
+                command.process.diagnostic_format,
+            )?;
+            let data = data?;
             let serialized = format(data, command)?;
             println!("{serialized}");
             print_diagnostics(&world, &[], &warnings, command.process.diagnostic_format)
@@ -73,12 +82,13 @@ fn retrieve(
     world: &dyn World,
     command: &QueryCommand,
     introspector: &dyn Introspector,
+    sink: &mut Sink,
 ) -> HintedStrResult<Vec<Content>> {
     let selector = eval_string(
         world.track(),
         world.library(),
         // TODO: propagate warnings
-        Sink::new().track_mut(),
+        sink.track_mut(),
         EmptyIntrospector.track(),
         Context::none().track(),
         &command.selector,

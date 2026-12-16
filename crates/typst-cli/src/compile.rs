@@ -2,12 +2,12 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
-use ecow::eco_format;
+use ecow::{EcoVec, eco_format};
 use parking_lot::RwLock;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use typst::diag::{
-    At, HintedStrResult, HintedString, SourceDiagnostic, SourceResult, StrResult, Warned,
-    bail,
+    At, HintedStrResult, HintedString, Log, SourceDiagnostic, SourceResult, StrResult,
+    Warned, bail,
 };
 use typst::foundations::{Datetime, Smart};
 use typst::layout::PageRanges;
@@ -264,7 +264,8 @@ pub fn compile_once(
         Status::Compiling.print(config).unwrap();
     }
 
-    let Warned { output, mut warnings } = compile_and_export(world, config);
+    let mut logs = EcoVec::new();
+    let Warned { output, mut warnings } = compile_and_export(world, config, &mut logs);
 
     // Add static warnings (for deprecated CLI flags and such).
     for warning in config.warnings.iter() {
@@ -286,6 +287,7 @@ pub fn compile_once(
                 }
             }
 
+            print_logs(world, &logs, config.diagnostic_format)?;
             print_diagnostics(world, &[], &warnings, config.diagnostic_format)
                 .map_err(|err| eco_format!("failed to print diagnostics ({err})"))?;
 
@@ -300,6 +302,7 @@ pub fn compile_once(
                 Status::Error.print(config).unwrap();
             }
 
+            print_logs(world, &logs, config.diagnostic_format)?;
             print_diagnostics(world, errors, &warnings, config.diagnostic_format)
                 .map_err(|err| eco_format!("failed to print diagnostics ({err})"))?;
         }
@@ -317,15 +320,18 @@ pub fn compile_once(
 fn compile_and_export(
     world: &mut SystemWorld,
     config: &mut CompileConfig,
+    logs: &mut EcoVec<Log>,
 ) -> Warned<SourceResult<Vec<Output>>> {
     match config.output_format {
         OutputFormat::Pdf | OutputFormat::Png | OutputFormat::Svg => {
-            let Warned { output, warnings } = typst::compile::<PagedDocument>(world);
+            let Warned { output, warnings } =
+                typst::compile_with_logs::<PagedDocument>(world, logs);
             let result = output.and_then(|document| export_paged(&document, config));
             Warned { output: result, warnings }
         }
         OutputFormat::Html => {
-            let Warned { output, warnings } = typst::compile::<HtmlDocument>(world);
+            let Warned { output, warnings } =
+                typst::compile_with_logs::<HtmlDocument>(world, logs);
             let result = output.and_then(|document| export_html(&document, config));
             Warned {
                 output: result.map(|()| vec![config.output.clone()]),
@@ -333,7 +339,8 @@ fn compile_and_export(
             }
         }
         OutputFormat::Bundle => {
-            let Warned { output, warnings } = typst::compile::<Bundle>(world);
+            let Warned { output, warnings } =
+                typst::compile_with_logs::<Bundle>(world, logs);
             let result = output.and_then(|bundle| export_bundle(bundle, config));
             Warned { output: result, warnings }
         }
@@ -725,11 +732,35 @@ pub fn print_diagnostics(
         &mut terminal::out(),
         world,
         errors.iter().chain(warnings),
-        match format {
-            DiagnosticFormat::Human => typst_kit::diagnostics::DiagnosticFormat::Human,
-            DiagnosticFormat::Short => typst_kit::diagnostics::DiagnosticFormat::Short,
-        },
+        format.into(),
     )
+}
+
+/// Print debugging messages independently of warnings and error status.
+pub fn print_logs(
+    world: &dyn DiagnosticWorld,
+    logs: &[Log],
+    format: DiagnosticFormat,
+) -> HintedStrResult<()> {
+    if !logs.is_empty() {
+        typst_kit::diagnostics::emit_logs(
+            &mut terminal::out(),
+            world,
+            logs,
+            format.into(),
+        )
+        .map_err(|err| eco_format!("failed to print logs ({err})"))?;
+    }
+    Ok(())
+}
+
+impl From<DiagnosticFormat> for typst_kit::diagnostics::DiagnosticFormat {
+    fn from(format: DiagnosticFormat) -> Self {
+        match format {
+            DiagnosticFormat::Human => Self::Human,
+            DiagnosticFormat::Short => Self::Short,
+        }
+    }
 }
 
 impl From<PdfStandard> for typst_pdf::PdfStandard {

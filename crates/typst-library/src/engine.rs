@@ -6,13 +6,17 @@ use comemo::{Track, Tracked, TrackedMut};
 use ecow::EcoVec;
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rustc_hash::FxHashSet;
-use typst_syntax::{FileId, Span};
+use smallvec::SmallVec;
+use typst_syntax::{FileId, Span, Spanned};
 use typst_utils::{LazyHash, Protected};
 
-use crate::diag::{HintedStrResult, SourceDiagnostic, SourceResult, StrResult, bail};
+use crate::diag::{
+    HintedStrResult, Log, SourceDiagnostic, SourceResult, StrResult, Trace, Tracepoint,
+    bail, surrounds,
+};
 use crate::foundations::{Styles, Value};
 use crate::introspection::{Introspect, Introspection, Introspector};
-use crate::{Library, World};
+use crate::{Library, World, WorldExt};
 
 /// Holds all data needed during compilation.
 pub struct Engine<'a> {
@@ -36,6 +40,52 @@ pub struct Engine<'a> {
 }
 
 impl Engine<'_> {
+    /// Make a diagnostic frame available both to logs during the operation
+    /// and to errors propagated out of it.
+    pub fn with_trace<T>(
+        &mut self,
+        point: Tracepoint,
+        span: Span,
+        f: impl FnOnce(&mut Self) -> SourceResult<T>,
+    ) -> SourceResult<T> {
+        self.route.frames.push(Spanned::new(point, span));
+        let result = f(self);
+        let frame = self.route.frames.pop().unwrap();
+        result.trace(self.world, || frame.v.clone(), span)
+    }
+
+    /// Collect the active frames using the same filtering as errors.
+    pub(crate) fn traceback(&self, span: Span) -> EcoVec<Spanned<Tracepoint>> {
+        let mut trace = self.route.frames();
+        trace.retain(|frame| {
+            self.world.range(frame.span).is_some_and(|range| {
+                !surrounds(self.world, frame.span, &range, span.into())
+            })
+        });
+        trace
+    }
+
+    /// String evaluation starts a fresh route. Append the caller's frames to
+    /// traced logs here so the cached evaluation stays independent of them.
+    pub(crate) fn finish_eval(&mut self, mut sink: Sink) {
+        for (log, _) in sink.logs.make_mut() {
+            if let Some(trace) = &mut log.trace {
+                trace.extend(self.traceback(log.span));
+            }
+        }
+        self.merge_sink(sink);
+    }
+
+    fn merge_sink(&mut self, sink: Sink) {
+        self.sink.extend(
+            sink.introspections,
+            sink.delayed,
+            sink.warnings,
+            sink.values,
+            sink.logs,
+        );
+    }
+
     /// Handles a result without immediately terminating execution. Instead, it
     /// produces a delayed error that is only promoted to a fatal one if it
     /// remains by the end of the introspection loop.
@@ -89,13 +139,7 @@ impl Engine<'_> {
 
         // Apply the subsinks to the outer sink.
         for (_, sink) in &mut pairs {
-            let sink = std::mem::take(sink);
-            self.sink.extend(
-                sink.introspections,
-                sink.delayed,
-                sink.warnings,
-                sink.values,
-            );
+            self.merge_sink(std::mem::take(sink));
         }
 
         pairs.into_iter().map(|(output, _)| output)
@@ -162,6 +206,8 @@ pub struct Sink {
     warnings: EcoVec<SourceDiagnostic>,
     /// Hashes of all warning's spans and messages for warning deduplication.
     warnings_set: FxHashSet<u128>,
+    /// Debug messages and whether to retain them only on the final iteration.
+    logs: EcoVec<(Log, bool)>,
     /// A sequence of traced values for a span.
     values: EcoVec<(Value, Option<Styles>)>,
 }
@@ -185,6 +231,19 @@ impl Sink {
         std::mem::take(&mut self.delayed)
     }
 
+    /// Take the logs from evaluation or the specified layout iteration.
+    pub fn take_logs(&mut self, iteration: Option<usize>, is_final: bool) -> EcoVec<Log> {
+        std::mem::take(&mut self.logs)
+            .into_iter()
+            .filter_map(|(mut log, final_only)| {
+                if !final_only {
+                    log.iteration = iteration;
+                }
+                (is_final || !final_only).then_some(log)
+            })
+            .collect()
+    }
+
     /// Get the stored warnings.
     pub fn warnings(self) -> EcoVec<SourceDiagnostic> {
         self.warnings
@@ -197,7 +256,13 @@ impl Sink {
 
     /// Extend from another sink.
     pub fn extend_from_sink(&mut self, other: Sink) {
-        self.extend(other.introspections, other.delayed, other.warnings, other.values);
+        self.extend(
+            other.introspections,
+            other.delayed,
+            other.warnings,
+            other.values,
+            other.logs,
+        );
     }
 }
 
@@ -216,6 +281,11 @@ impl Sink {
     /// Add multiple delayed errors.
     pub fn delayed_errors(&mut self, errors: EcoVec<SourceDiagnostic>) {
         self.delayed.extend(errors);
+    }
+
+    /// Record a debug message, including repeated occurrences.
+    pub fn log(&mut self, log: Log, final_only: bool) {
+        self.logs.push((log, final_only));
     }
 
     /// Add a warning.
@@ -241,7 +311,9 @@ impl Sink {
         delayed: EcoVec<SourceDiagnostic>,
         warnings: EcoVec<SourceDiagnostic>,
         values: EcoVec<(Value, Option<Styles>)>,
+        logs: EcoVec<(Log, bool)>,
     ) {
+        self.logs.extend(logs);
         self.introspections.extend(introspections);
         self.delayed.extend(delayed);
         for warning in warnings {
@@ -266,6 +338,8 @@ pub struct Route<'a> {
     /// This is set if this route segment was inserted through the start of a
     /// module evaluation.
     id: Option<FileId>,
+    /// Diagnostic frames local to this route segment.
+    frames: SmallVec<[Spanned<Tracepoint>; 1]>,
     /// This is set whenever we enter a function, nested layout, or are applying
     /// a show rule. The length of this segment plus the lengths of all `outer`
     /// route segments make up the length of the route. If the length of the
@@ -285,6 +359,7 @@ impl<'a> Route<'a> {
     pub fn root() -> Self {
         Self {
             id: None,
+            frames: SmallVec::new(),
             outer: None,
             len: 0,
             upper: AtomicUsize::new(0),
@@ -296,6 +371,7 @@ impl<'a> Route<'a> {
         Route {
             outer: Some(outer),
             id: None,
+            frames: SmallVec::new(),
             len: 1,
             upper: AtomicUsize::new(usize::MAX),
         }
@@ -317,7 +393,11 @@ impl<'a> Route<'a> {
     /// if it does not contribute anything.
     pub fn track(&self) -> Tracked<'_, Self> {
         match self.outer {
-            Some(outer) if self.id.is_none() && self.len == 0 => outer,
+            Some(outer)
+                if self.id.is_none() && self.len == 0 && self.frames.is_empty() =>
+            {
+                outer
+            }
             _ => Track::track(self),
         }
     }
@@ -396,6 +476,16 @@ impl Route<'_> {
 #[comemo::track]
 #[allow(clippy::needless_lifetimes)]
 impl<'a> Route<'a> {
+    /// Only traced logs depend on the caller's full stack. Tracking this
+    /// read prevents reusing a cached traceback at a different call site.
+    fn frames(&self) -> EcoVec<Spanned<Tracepoint>> {
+        let mut frames: EcoVec<_> = self.frames.iter().rev().cloned().collect();
+        if let Some(outer) = self.outer {
+            frames.extend(outer.frames());
+        }
+        frames
+    }
+
     /// Whether the given id is part of the route.
     pub fn contains(&self, id: FileId) -> bool {
         self.id == Some(id) || self.outer.is_some_and(|outer| outer.contains(id))
@@ -439,6 +529,7 @@ impl Clone for Route<'_> {
         Self {
             outer: self.outer,
             id: self.id,
+            frames: self.frames.clone(),
             len: self.len,
             upper: AtomicUsize::new(self.upper.load(Ordering::Relaxed)),
         }

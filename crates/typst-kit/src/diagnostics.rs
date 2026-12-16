@@ -11,7 +11,7 @@ use codespan_reporting::files::Files;
 use codespan_reporting::term;
 use termcolor::{Color, ColorSpec, WriteColor};
 use typst_library::World;
-use typst_library::diag::{FileError, Severity, SourceDiagnostic, Tracepoint};
+use typst_library::diag::{FileError, Log, Severity, SourceDiagnostic, Tracepoint};
 use typst_syntax::{DiagSpan, DiagSpanKind, FileId, Lines, Source, Spanned};
 
 type CodespanResult<T> = Result<T, CodespanError>;
@@ -46,10 +46,7 @@ pub fn emit<'a>(
 ) -> Result<(), codespan_reporting::files::Error> {
     let mut files = WorldFiles { world, sources: HashMap::new() };
 
-    let mut config = term::Config { tab_width: 2, ..Default::default() };
-    if format == DiagnosticFormat::Short {
-        config.display_style = term::DisplayStyle::Short;
-    }
+    let config = config(format);
 
     for diagnostic in diagnostics {
         let diag = match diagnostic.severity {
@@ -84,20 +81,107 @@ pub fn emit<'a>(
 
         term::emit(dest, &config, &files, &diag)?;
 
-        // Stacktrace-like helper diagnostics.
-        if format == DiagnosticFormat::Human {
-            let mut traced = false;
-            for point in &diagnostic.trace {
-                emit_trace(dest, &mut files, point)?;
-                traced = true;
-            }
-
-            if traced {
-                writeln!(dest)?;
-            }
-        }
+        emit_traceback(dest, &mut files, &diagnostic.trace, format)?;
     }
 
+    Ok(())
+}
+
+/// Emit messages from `sys.log` with the same source labels and traces as diagnostics.
+pub fn emit_logs(
+    dest: &mut dyn WriteColor,
+    world: &dyn DiagnosticWorld,
+    logs: &[Log],
+    format: DiagnosticFormat,
+) -> Result<(), codespan_reporting::files::Error> {
+    let mut files = WorldFiles { world, sources: HashMap::new() };
+    let mut config = config(format);
+    let blue = Some(Color::Ansi256(117));
+    config.styles.header_note.set_fg(blue);
+    config.styles.primary_label_note.set_fg(blue);
+    let mut writer = LogWriter {
+        dest,
+        header: &config.styles.header_note,
+        in_header: false,
+    };
+    for log in logs {
+        let message = match log.iteration {
+            Some(i) => format!("[layout iteration {i}] {}", log.message),
+            None => log.message.to_string(),
+        };
+        let mut diag = Diagnostic::note().with_message(message);
+        if let Some(id) = log.span.id()
+            && let Some(range) = files.range(log.span)
+        {
+            diag = diag.with_labels(vec![Label::primary(id, range)]);
+        }
+        term::emit(&mut writer, &config, &files, &diag)?;
+        if let Some(trace) = &log.trace {
+            emit_traceback(writer.dest, &mut files, trace, format)?;
+        }
+    }
+    Ok(())
+}
+
+/// Codespan hardcodes severity names. Only rename the severity while its
+/// header style is active, leaving paths, source text, and messages intact.
+struct LogWriter<'a> {
+    dest: &'a mut dyn WriteColor,
+    header: &'a ColorSpec,
+    in_header: bool,
+}
+
+impl io::Write for LogWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.in_header && buf == b"note" {
+            self.dest.write_all(b"log")?;
+            return Ok(buf.len());
+        }
+        self.dest.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.dest.flush()
+    }
+}
+
+impl WriteColor for LogWriter<'_> {
+    fn supports_color(&self) -> bool {
+        self.dest.supports_color()
+    }
+
+    fn set_color(&mut self, spec: &ColorSpec) -> io::Result<()> {
+        self.in_header = spec == self.header;
+        self.dest.set_color(spec)
+    }
+
+    fn reset(&mut self) -> io::Result<()> {
+        self.in_header = false;
+        self.dest.reset()
+    }
+}
+
+fn config(format: DiagnosticFormat) -> term::Config {
+    let mut config = term::Config { tab_width: 2, ..Default::default() };
+    if format == DiagnosticFormat::Short {
+        config.display_style = term::DisplayStyle::Short;
+    }
+
+    config
+}
+
+fn emit_traceback(
+    dest: &mut dyn WriteColor,
+    files: &mut WorldFiles,
+    trace: &[Spanned<Tracepoint>],
+    format: DiagnosticFormat,
+) -> Result<(), codespan_reporting::files::Error> {
+    if format == DiagnosticFormat::Human && !trace.is_empty() {
+        for point in trace {
+            emit_trace(dest, files, point)?;
+        }
+        writeln!(dest)?;
+    }
     Ok(())
 }
 

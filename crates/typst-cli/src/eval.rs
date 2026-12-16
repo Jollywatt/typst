@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use comemo::Track;
-use ecow::eco_format;
+use ecow::{EcoVec, eco_format};
 use typst::Library;
 use typst::diag::{FileResult, HintedStrResult, SourceResult, Warned};
 use typst::foundations::{
@@ -21,7 +21,7 @@ use typst_layout::PagedDocument;
 use typst_utils::LazyHash;
 
 use crate::args::{EvalCommand, Target};
-use crate::compile::print_diagnostics;
+use crate::compile::{print_diagnostics, print_logs};
 use crate::set_failed;
 use crate::world::SystemWorld;
 
@@ -36,14 +36,16 @@ pub fn eval(command: &'static EvalCommand) -> HintedStrResult<()> {
     world.source(world.main()).map_err(|err| err.to_string())?;
 
     // Compile the main file and get the introspector.
+    let mut logs = EcoVec::new();
     let Warned { output, mut warnings } = match command.target {
-        Target::Paged => typst::compile::<PagedDocument>(&world)
+        Target::Paged => typst::compile_with_logs::<PagedDocument>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
-        Target::Html => typst::compile::<HtmlDocument>(&world)
+        Target::Html => typst::compile_with_logs::<HtmlDocument>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
-        Target::Bundle => typst::compile::<Bundle>(&world)
+        Target::Bundle => typst::compile_with_logs::<Bundle>(&world, &mut logs)
             .map(|result| result.map(|output| Box::new(output) as Box<dyn Output>)),
     };
+    print_logs(&world, &logs, command.process.diagnostic_format)?;
 
     match output {
         // The target compiled successfully, continue with evaluating the input
@@ -60,6 +62,11 @@ pub fn eval(command: &'static EvalCommand) -> HintedStrResult<()> {
                 &expr_world,
                 output.introspector(),
             );
+            print_logs(
+                &expr_world,
+                &sink.take_logs(None, true),
+                command.process.diagnostic_format,
+            )?;
             let errors = match &eval_result {
                 Err(errors) => {
                     set_failed();

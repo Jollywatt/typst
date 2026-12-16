@@ -165,10 +165,10 @@ fn eval_math_call(vm: &mut Vm, math_call: ast::MathCall) -> SourceResult<Value> 
 /// Call a function.
 fn call_func(vm: &mut Vm, func: Func, args: Args, span: Span) -> SourceResult<Value> {
     let func = func.spanned(span);
-    let point = || Tracepoint::Call(func.name().map(Into::into));
     let f = || {
-        func.call(&mut vm.engine, vm.context, args)
-            .trace(vm.world(), point, span)
+        let point = Tracepoint::Call(func.name().map(Into::into));
+        vm.engine
+            .with_trace(point, span, |engine| func.call(engine, vm.context, args))
     };
 
     // Stacker is broken on WASM.

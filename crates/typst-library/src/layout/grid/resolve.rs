@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ecow::eco_format;
 use typst_library::Dir;
 use typst_library::diag::{
-    At, Hint, HintedStrResult, HintedString, SourceResult, Trace, Tracepoint, bail,
+    At, Hint, HintedStrResult, HintedString, SourceResult, Tracepoint, bail,
 };
 use typst_library::engine::Engine;
 use typst_library::foundations::{Content, Fold, Packed, Smart, StyleChain};
@@ -41,7 +41,7 @@ pub fn grid_to_cellgrid(
     let tracks = Axes::new(columns.0.as_slice(), rows.0.as_slice());
     let gutter = Axes::new(column_gutter.0.as_slice(), row_gutter.0.as_slice());
     // Use trace to link back to the grid when a specific cell errors
-    let tracepoint = || Tracepoint::Call(Some(eco_format!("grid")));
+    let tracepoint = Tracepoint::Call(Some(eco_format!("grid")));
     let resolve_item = |item: &GridItem| grid_item_to_resolvable(item, styles);
     let children = elem.children.iter().map(|child| match child {
         GridChild::Header(header) => ResolvableGridChild::Header {
@@ -59,19 +59,20 @@ pub fn grid_to_cellgrid(
             ResolvableGridChild::Item(grid_item_to_resolvable(item, styles))
         }
     });
-    resolve_cellgrid(
-        tracks,
-        gutter,
-        children,
-        fill,
-        align,
-        &inset,
-        &stroke,
-        engine,
-        styles,
-        elem.span(),
-    )
-    .trace(engine.world, tracepoint, elem.span())
+    engine.with_trace(tracepoint, elem.span(), |engine| {
+        resolve_cellgrid(
+            tracks,
+            gutter,
+            children,
+            fill,
+            align,
+            &inset,
+            &stroke,
+            engine,
+            styles,
+            elem.span(),
+        )
+    })
 }
 
 /// Convert a table to a cell grid.
@@ -93,7 +94,7 @@ pub fn table_to_cellgrid(
     let tracks = Axes::new(columns.0.as_slice(), rows.0.as_slice());
     let gutter = Axes::new(column_gutter.0.as_slice(), row_gutter.0.as_slice());
     // Use trace to link back to the table when a specific cell errors
-    let tracepoint = || Tracepoint::Call(Some(eco_format!("table")));
+    let tracepoint = Tracepoint::Call(Some(eco_format!("table")));
     let resolve_item = |item: &TableItem| table_item_to_resolvable(item, styles);
     let children = elem.children.iter().map(|child| match child {
         TableChild::Header(header) => ResolvableGridChild::Header {
@@ -111,19 +112,20 @@ pub fn table_to_cellgrid(
             ResolvableGridChild::Item(table_item_to_resolvable(item, styles))
         }
     });
-    resolve_cellgrid(
-        tracks,
-        gutter,
-        children,
-        fill,
-        align,
-        &inset,
-        &stroke,
-        engine,
-        styles,
-        elem.span(),
-    )
-    .trace(engine.world, tracepoint, elem.span())
+    engine.with_trace(tracepoint, elem.span(), |engine| {
+        resolve_cellgrid(
+            tracks,
+            gutter,
+            children,
+            fill,
+            align,
+            &inset,
+            &stroke,
+            engine,
+            styles,
+            elem.span(),
+        )
+    })
 }
 
 fn grid_item_to_resolvable(

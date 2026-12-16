@@ -214,6 +214,157 @@ fn test_network_access_hint() {
 }
 
 #[test]
+fn test_log_eval() {
+    let output = exec()
+        .arg("eval")
+        .arg(r#"{ assert.eq(sys.log("hello", (1, 2), final: false), none); 42 }"#)
+        .must_succeed();
+    output.stdout.must_match_lines(["42"]);
+    output.stderr.must_contain("log: hello, (1, 2)");
+    assert!(!output.stderr.contains("layout iteration"));
+}
+
+#[test]
+fn test_log_color() {
+    let output = exec()
+        .args(["--color", "always", "eval", r#"sys.log("note")"#])
+        .must_succeed();
+    output.stderr.must_contain("\x1b[38;5;117mlog").must_contain(": note");
+}
+
+#[test]
+fn test_log_nested_eval() {
+    let output = exec()
+        .arg("eval")
+        .arg(r#"{ let outer() = eval("sys.log(123, trace: true)"); outer() }"#)
+        .must_succeed();
+    output
+        .stderr
+        .must_contain("log: 123")
+        .must_contain("while calling `outer` at");
+}
+
+#[test]
+fn test_log_iterations() {
+    let project = tempfs();
+    let main = project.write(
+        "main.typ",
+        r#"
+#let unused = context sys.log("unused")
+#context {
+  let count = query(heading).len()
+  sys.log("all", count, final: false)
+  sys.log("last", count)
+}
+= Heading
+"#,
+    );
+    let output = exec()
+        .args(["compile", "--diagnostic-format", "short"])
+        .arg(main)
+        .must_succeed();
+    let messages: Vec<_> = output
+        .stderr
+        .lines()
+        .map(|line| line.split_once("log: ").unwrap().1)
+        .collect();
+    assert_eq!(
+        messages,
+        ["[layout iteration 1] all, 0", "[layout iteration 2] all, 1", "last, 1",]
+    );
+}
+
+#[test]
+fn test_log_nonconvergence() {
+    let project = tempfs();
+    let main = project.write(
+        "main.typ",
+        r#"
+#context {
+  let count = query(heading).len()
+  sys.log("all", count, final: false)
+  sys.log("last", count, final: true)
+  if count == 0 { heading[Hello] }
+}
+"#,
+    );
+    let output = exec()
+        .args(["compile", "--diagnostic-format", "short"])
+        .arg(main)
+        .must_succeed();
+    output
+        .stderr
+        .must_contain("log: [layout iteration 5] all, 0")
+        .must_contain("log: last, 0")
+        .must_contain("warning: document did not converge");
+    assert_eq!(output.stderr.lines().filter(|line| line.contains("log:")).count(), 6);
+}
+
+#[test]
+fn test_log_show_failure() {
+    let project = tempfs();
+    let main = project.write(
+        "main.typ",
+        r#"
+#show strong: it => { sys.log("show", trace: true); panic("failed") }
+*hello*
+"#,
+    );
+    let output = exec().arg("compile").arg(main).must_fail();
+    output
+        .stderr
+        .must_contain("log: show")
+        .must_contain("error: panicked with: failed");
+    assert_eq!(
+        output
+            .stderr
+            .lines()
+            .filter(|line| line.contains("while showing strong element"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn test_log_trace() {
+    let project = tempfs();
+    let main = project.write("main.typ", "#include \"chapter.typ\"");
+    project.write(
+        "chapter.typ",
+        r#"#let f() = sys.log("inside", trace: true)
+#f()
+#f()
+#panic("after")"#,
+    );
+    let output = exec().arg("compile").arg(main).must_fail();
+    output
+        .stderr
+        .must_contain("log: inside")
+        .must_contain("while calling `f` at")
+        .must_contain("chapter.typ:2:1")
+        .must_contain("chapter.typ:3:1")
+        .must_contain("while including `chapter.typ` at")
+        .must_contain("error: panicked with: after");
+    assert!(!output.stderr.contains("while calling `log`"));
+}
+
+#[test]
+fn test_log_repeated() {
+    let project = tempfs();
+    let main = project.write(
+        "main.typ",
+        r#"
+#let f() = sys.log("again")
+#for i in range(12) { f() }
+"#,
+    );
+    let output = exec().arg("compile").arg(main).arg("-").must_succeed();
+    output.stdout.must_start_with("%PDF");
+    assert_eq!(output.stderr.lines().filter(|line| *line == "log: again").count(), 12);
+    assert!(!output.stderr.contains("while calling"));
+}
+
+#[test]
 fn test_tracepoints() {
     let project = tempfs();
     let main = project.write(

@@ -63,12 +63,12 @@
       name: "sys",
       def-target: sys,
       title: "System",
-      items: (),
+      items: (sys.log,),
       description: "Documentation for the `sys` module.",
       docs: [
         Module for system interactions.
 
-        This module defines the following items:
+        In addition to the logging function, this module defines the following constants:
 
         - The `sys.version` constant (of type @version) that specifies the currently active Typst compiler version.
 
